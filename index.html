@@ -1,0 +1,2121 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>Zamanlar Boyunca Sana</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <meta name="theme-color" content="#120f18">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <link rel="icon" type="image/png" href="icons/icon-192.png">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <!-- Çevrimdışı / APK kullanımı için yerel phaser.min.js öncelikli; yoksa CDN'den yüklenir -->
+    <script src="phaser.min.js"></script>
+    <script>window.Phaser || document.write('<script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.min.js"><\/script>');</script>
+    <script>window.Phaser || document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.55.2/phaser.min.js"><\/script>');</script>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background: #120f18;
+            overflow: hidden;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: 'Courier New', Courier, monospace;
+            image-rendering: pixelated;
+        }
+        canvas {
+            display: block;
+            margin: 0 auto;
+            image-rendering: pixelated;
+        }
+    </style>
+</head>
+<body>
+
+<div id="intro-overlay" style="position:fixed;inset:0;z-index:9999;background:#000;display:flex;align-items:center;justify-content:center;">
+    <video id="intro-video" src="assets/intro.mp4" playsinline webkit-playsinline autoplay preload="auto" style="width:100%;height:100%;object-fit:contain;background:#000;"></video>
+</div>
+
+<script>
+if (typeof Phaser === 'undefined') {
+    document.body.innerHTML = '<div style="color:#fff4ea;padding:32px;text-align:center;font-size:18px;">Oyun yüklenemedi. Yerel phaser.min.js dosyasını ekle veya internet bağlantını kontrol edip sayfayı yenile.</div>';
+    throw new Error('Phaser yüklenemedi');
+}
+
+const GAME_WIDTH = 960;
+const GAME_HEIGHT = 600;
+const LEVEL_WIDTH = 2240;
+const GROUND_Y = 552;
+const TOTAL_PLATFORM_LEVELS = 6;
+const FRAME_SIZE = 48;
+const STORAGE_KEY = 'zamanlar_boyunca_sana_save_v1';
+
+const ASSETS = {
+    esranurSheet: 'assets/esranur_sheet.png',
+    msefaSheet: 'assets/msefa_sheet.png',
+    finalPortrait: 'assets/final_portrait.png'
+};
+
+const endOfLevelNotes = [
+    "Her güzel yolculuk tek bir adımla başlar… Ve bu yolun sonunda seni bekleyen çok özel bir an var.",
+    "Aynı gökyüzünün altında, aynı yöne doğru yürürken aradaki mesafe her adımda biraz daha azalıyor.",
+    "Yol uzasa da, engeller çıksa da; kalbin bildiği o tanıdık yere doğru yaklaşmak her şeye değer.",
+    "Zaman daralıyor, adımlar hızlanıyor… Birbirimize en yakın olduğumuz o ana çok az kaldı.",
+    "Artık ufukta sadece ikimizin hikayesi görünüyor. Son bir adım sonrası, yan yana olma vakti.",
+    "Tüm yollar bitti, bekleyiş sona erdi… Şimdi yan yana oturup aynı yola bakma zamanı."
+];
+
+const finalPoem = [
+    "Çağlar öncesinde açabilirdim gözlerimi,",
+    "Binlerce yıl sonraki bir göğün altında verebilirdim son nefesimi.",
+    "Zamanın imzasız bir köşesinde,",
+    "Sana değmeden,",
+    "Başka bir asrın gecesine düşebilirdi gölgem.",
+    "",
+    "Bunca kimsesiz asra, çağa,",
+    "Boyun eğip alnımdaki yazgıya,",
+    "Bir bahar günü, tepedeki o ağacın altına,",
+    "Sana geldim."
+];
+
+// --- İlerleme Kaydı (localStorage) ---
+function loadProgress() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return { unlockedLevel: 1, bestHeartsByLevel: {} };
+        const parsed = JSON.parse(raw);
+        return {
+            unlockedLevel: Math.max(1, Math.min(TOTAL_PLATFORM_LEVELS, Number(parsed.unlockedLevel) || 1)),
+            bestHeartsByLevel: parsed.bestHeartsByLevel && typeof parsed.bestHeartsByLevel === 'object' ? parsed.bestHeartsByLevel : {}
+        };
+    } catch (e) {
+        return { unlockedLevel: 1, bestHeartsByLevel: {} };
+    }
+}
+
+function saveProgress(completedLevel, levelHearts) {
+    try {
+        const data = loadProgress();
+        if (completedLevel + 1 > data.unlockedLevel && completedLevel < TOTAL_PLATFORM_LEVELS) {
+            data.unlockedLevel = completedLevel + 1;
+        } else if (completedLevel >= TOTAL_PLATFORM_LEVELS) {
+            data.unlockedLevel = TOTAL_PLATFORM_LEVELS;
+        }
+        const prev = Number(data.bestHeartsByLevel[completedLevel] || 0);
+        if (levelHearts > prev) {
+            data.bestHeartsByLevel[completedLevel] = levelHearts;
+        }
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch (e) {
+        // Depolama erişilemiyorsa sessizce geç
+    }
+}
+
+let currentLevel = 1;
+let collectedHeartsTotal = 0;
+let possibleHeartsTotal = 0;
+let showTouchControlsOverride = null; // null: cihaza göre otomatik, true/false: kullanıcı tercihi
+
+window.touchControls = {
+    left: false,
+    right: false,
+    jump: false
+};
+
+// --- Sentezlenmiş Romantik 16-Bit Melodi + 16-Bit SFX Yöneticisi ---
+class RomanticSynthAudio {
+    constructor() {
+        this.ctx = null;
+        this.masterGain = null;
+        this.muted = false;
+        this.isPlaying = false;
+        this.stepTimer = null;
+        this.stepIndex = 0;
+
+        this.pattern = [
+            [523.25, 130.81], [659.25, 196.00], [783.99, 261.63], [659.25, 196.00],
+            [587.33, 146.83], [698.46, 220.00], [880.00, 293.66], [698.46, 220.00],
+            [440.00, 110.00], [523.25, 164.81], [659.25, 220.00], [783.99, 261.63],
+            [392.00,  98.00], [493.88, 146.83], [587.33, 196.00], [659.25, 246.94],
+
+            [523.25, 130.81], [783.99, 196.00], [987.77, 261.63], [880.00, 220.00],
+            [698.46, 174.61], [880.00, 220.00], [1046.50, 261.63], [880.00, 220.00],
+            [659.25, 164.81], [783.99, 196.00], [587.33, 146.83], [493.88, 123.47],
+            [523.25, 130.81], [659.25, 196.00], [523.25, 130.81], [0,      130.81]
+        ];
+    }
+
+    ensureContext() {
+        if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return false;
+            this.ctx = new AudioCtx();
+            this.masterGain = this.ctx.createGain();
+            this.masterGain.gain.value = this.muted ? 0 : 0.22;
+            this.masterGain.connect(this.ctx.destination);
+        }
+        if (this.ctx.state === 'suspended' && !document.hidden) {
+            this.ctx.resume().catch(() => {});
+        }
+        return true;
+    }
+
+    startImmediate() {
+        if (!this.ensureContext()) return;
+        if (this.isPlaying) return;
+        this.isPlaying = true;
+        this.playStep();
+        this.stepTimer = setInterval(() => {
+            if (!this.isPlaying || this.muted || document.hidden) return;
+            if (this.ctx && this.ctx.state === 'suspended') {
+                this.ctx.resume().catch(() => {});
+            }
+            this.playStep();
+        }, 420);
+    }
+
+    unlockOnInteraction() {
+        if (!this.ensureContext()) return;
+        if (!this.isPlaying) {
+            this.startImmediate();
+        } else if (this.ctx.state === 'suspended' && !document.hidden) {
+            this.ctx.resume().catch(() => {});
+        }
+    }
+
+    handleVisibilityChange() {
+        if (!this.ctx) return;
+        if (document.hidden) {
+            if (this.ctx.state === 'running') {
+                this.ctx.suspend().catch(() => {});
+            }
+        } else if (!this.muted && this.isPlaying) {
+            this.ctx.resume().catch(() => {});
+        }
+    }
+
+    playStep() {
+        if (!this.ctx || !this.masterGain || this.muted || document.hidden) return;
+        if (this.ctx.state !== 'running') return;
+
+        const now = this.ctx.currentTime;
+        const [melFreq, bassFreq] = this.pattern[this.stepIndex % this.pattern.length];
+        this.stepIndex += 1;
+
+        if (melFreq > 0) {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(melFreq, now);
+            gain.gain.setValueAtTime(0.0001, now);
+            gain.gain.linearRampToValueAtTime(0.30, now + 0.03);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+            osc.connect(gain);
+            gain.connect(this.masterGain);
+            osc.start(now);
+            osc.stop(now + 0.58);
+        }
+
+        if (bassFreq > 0) {
+            const bassOsc = this.ctx.createOscillator();
+            const bassGain = this.ctx.createGain();
+            bassOsc.type = 'sine';
+            bassOsc.frequency.setValueAtTime(bassFreq, now);
+            bassGain.gain.setValueAtTime(0.0001, now);
+            bassGain.gain.linearRampToValueAtTime(0.19, now + 0.05);
+            bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+            bassOsc.connect(bassGain);
+            bassGain.connect(this.masterGain);
+            bassOsc.start(now);
+            bassOsc.stop(now + 0.80);
+        }
+    }
+
+    playSfx(type) {
+        if (this.muted || document.hidden) return;
+        if (!this.ensureContext() || this.ctx.state !== 'running') return;
+
+        const now = this.ctx.currentTime;
+        const playTone = (oscType, fStart, fEnd, dur, vol, delay = 0) => {
+            const osc = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            osc.type = oscType;
+            osc.frequency.setValueAtTime(fStart, now + delay);
+            if (fEnd !== fStart) {
+                osc.frequency.exponentialRampToValueAtTime(Math.max(20, fEnd), now + delay + dur);
+            }
+            g.gain.setValueAtTime(0.0001, now + delay);
+            g.gain.linearRampToValueAtTime(vol, now + delay + 0.01);
+            g.gain.exponentialRampToValueAtTime(0.001, now + delay + dur);
+            osc.connect(g);
+            g.connect(this.masterGain);
+            osc.start(now + delay);
+            osc.stop(now + delay + dur + 0.02);
+        };
+
+        if (type === 'jump') {
+            playTone('square', 260, 560, 0.12, 0.22);
+        } else if (type === 'heart') {
+            playTone('triangle', 660, 660, 0.09, 0.32, 0);
+            playTone('triangle', 990, 990, 0.14, 0.32, 0.07);
+        } else if (type === 'checkpoint') {
+            playTone('square', 523.25, 523.25, 0.09, 0.22, 0);
+            playTone('square', 659.25, 659.25, 0.09, 0.22, 0.08);
+            playTone('square', 783.99, 783.99, 0.18, 0.25, 0.16);
+        } else if (type === 'hurt') {
+            playTone('sawtooth', 220, 85, 0.22, 0.28);
+        } else if (type === 'win') {
+            [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+                playTone('triangle', freq, freq, 0.18, 0.32, idx * 0.10);
+            });
+        }
+    }
+
+    setMuted(muteState) {
+        this.muted = !!muteState;
+        this.ensureContext();
+        if (this.masterGain && this.ctx) {
+            this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.22, this.ctx.currentTime, 0.04);
+        }
+        if (!this.muted && !this.isPlaying) {
+            this.startImmediate();
+        }
+    }
+
+    toggleMute() {
+        this.setMuted(!this.muted);
+        return this.muted;
+    }
+}
+
+const bgMusic = new RomanticSynthAudio();
+
+window.introFinished = false;
+['pointerdown', 'keydown', 'touchstart'].forEach((ev) => {
+    window.addEventListener(ev, () => {
+        if (window.introFinished) bgMusic.unlockOnInteraction();
+    }, { passive: true });
+});
+document.addEventListener('visibilitychange', () => bgMusic.handleVisibilityChange());
+window.addEventListener('blur', () => {
+    window.touchControls.left = false;
+    window.touchControls.right = false;
+    window.touchControls.jump = false;
+});
+
+// --- Ortak Ses Aç/Kapat Butonu ---
+function createSoundToggleButton(scene, x = GAME_WIDTH - 126, y = 18, originX = 1, originY = 0) {
+    const getLabel = () => (bgMusic.muted ? '🔇' : '🔊');
+    const btn = scene.add.text(x, y, getLabel(), {
+        fontSize: '16px',
+        fontStyle: 'bold',
+        color: '#fff6ee',
+        backgroundColor: '#241c2e',
+        padding: { x: 10, y: 6 }
+    })
+        .setOrigin(originX, originY)
+        .setScrollFactor(0)
+        .setDepth(200)
+        .setInteractive({ useHandCursor: true });
+
+    btn.on('pointerdown', (pointer, localX, localY, event) => {
+        if (event && event.stopPropagation) event.stopPropagation();
+        bgMusic.toggleMute();
+        btn.setText(getLabel());
+    });
+
+    return btn;
+}
+
+// --- Eksik Sprite Sheet Durumunda 9 Karelik 48x48 Piksel Yedek Üretici ---
+function ensureCharacterSpritesheet(scene, charKey) {
+    const exists = scene.textures.exists(charKey);
+    const tex = exists ? scene.textures.get(charKey) : null;
+    if (tex && tex.key !== '__MISSING' && tex.frameTotal >= 9) {
+        return;
+    }
+    if (exists) {
+        scene.textures.remove(charKey);
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = FRAME_SIZE * 9;
+    canvas.height = FRAME_SIZE;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    const isEsranur = charKey === 'esranur';
+
+    for (let f = 0; f < 9; f++) {
+        const ox = f * FRAME_SIZE;
+        const isIdle2 = f === 1;
+        const isRun = f >= 2 && f <= 5;
+        const isJump = f === 6;
+        const isWin = f >= 7;
+
+        const bob = isIdle2 ? 1 : (isWin && f === 8 ? -2 : (isRun && (f % 2 === 1) ? -1 : 0));
+        const legStep = isRun ? ((f === 2 || f === 4) ? -3 : 3) : 0;
+
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.fillRect(ox + 15, 45, 18, 3);
+
+        if (isEsranur) {
+            ctx.fillStyle = '#5c3c2e';
+            ctx.fillRect(ox + 17 + (isJump ? -1 : legStep), 42 - (isJump ? 3 : 0), 5, 4);
+            ctx.fillRect(ox + 26 - (isJump ? -1 : legStep), 42 - (isJump ? 3 : 0), 5, 4);
+
+            ctx.fillStyle = '#f4b28a';
+            ctx.fillRect(ox + 15, 22 + bob, 18, 21);
+            ctx.fillRect(ox + 13, 33 + bob, 22, 10);
+            ctx.fillStyle = '#d98e64';
+            ctx.fillRect(ox + 23, 24 + bob, 2, 18);
+
+            ctx.fillStyle = '#f4b28a';
+            if (isWin || isJump) {
+                ctx.fillRect(ox + 10, 17 + bob, 5, 8);
+                ctx.fillRect(ox + 33, 17 + bob, 5, 8);
+                ctx.fillStyle = '#fbe0cf';
+                ctx.fillRect(ox + 10, 14 + bob, 4, 3);
+                ctx.fillRect(ox + 34, 14 + bob, 4, 3);
+            } else {
+                ctx.fillRect(ox + 11, 24 + bob, 4, 9);
+                ctx.fillRect(ox + 33, 24 + bob, 4, 9);
+                ctx.fillStyle = '#fbe0cf';
+                ctx.fillRect(ox + 11, 33 + bob, 4, 3);
+                ctx.fillRect(ox + 33, 33 + bob, 4, 3);
+            }
+
+            ctx.fillStyle = '#e8c4b0';
+            ctx.fillRect(ox + 12, 10 + bob, 24, 15);
+            ctx.fillStyle = '#fce4d6';
+            ctx.fillRect(ox + 14, 7 + bob, 20, 16);
+
+            ctx.fillStyle = '#fbe0cf';
+            ctx.fillRect(ox + 18, 12 + bob, 13, 10);
+            ctx.fillStyle = '#2e8b57';
+            ctx.fillRect(ox + 20, 15 + bob, 3, 3);
+            ctx.fillRect(ox + 26, 15 + bob, 3, 3);
+            ctx.fillStyle = '#b85c5c';
+            ctx.fillRect(ox + 23, 20 + bob, 4, 1);
+        } else {
+            ctx.fillStyle = '#1b2234';
+            ctx.fillRect(ox + 17 + (isJump ? -2 : legStep), 30 + bob, 6, 12 - (isJump ? 2 : 0));
+            ctx.fillRect(ox + 25 - (isJump ? -2 : legStep), 30 + bob, 6, 12 - (isJump ? 2 : 0));
+            ctx.fillStyle = '#101218';
+            ctx.fillRect(ox + 16 + (isJump ? -2 : legStep), 42 - (isJump ? 2 : 0), 7, 4);
+            ctx.fillRect(ox + 25 - (isJump ? -2 : legStep), 42 - (isJump ? 2 : 0), 7, 4);
+
+            ctx.fillStyle = '#d7b899';
+            ctx.fillRect(ox + 15, 19 + bob, 18, 13);
+            ctx.fillStyle = '#b89676';
+            ctx.fillRect(ox + 23, 20 + bob, 2, 11);
+
+            ctx.fillStyle = '#d7b899';
+            if (isWin || isJump) {
+                ctx.fillRect(ox + 10, 14 + bob, 5, 8);
+                ctx.fillRect(ox + 33, 14 + bob, 5, 8);
+                ctx.fillStyle = '#f5d5be';
+                ctx.fillRect(ox + 10, 11 + bob, 4, 3);
+                ctx.fillRect(ox + 34, 11 + bob, 4, 3);
+            } else {
+                ctx.fillRect(ox + 11, 20 + bob, 4, 9);
+                ctx.fillRect(ox + 33, 20 + bob, 4, 9);
+                ctx.fillStyle = '#f5d5be';
+                ctx.fillRect(ox + 11, 29 + bob, 4, 3);
+                ctx.fillRect(ox + 33, 29 + bob, 4, 3);
+            }
+
+            ctx.fillStyle = '#f5d5be';
+            ctx.fillRect(ox + 17, 7 + bob, 14, 12);
+            ctx.fillStyle = '#3b2314';
+            ctx.fillRect(ox + 16, 4 + bob, 16, 6);
+            ctx.fillRect(ox + 16, 8 + bob, 3, 4);
+            ctx.fillStyle = '#4a2c18';
+            ctx.fillRect(ox + 20, 12 + bob, 2, 2);
+            ctx.fillRect(ox + 26, 12 + bob, 2, 2);
+            ctx.fillStyle = '#8f4a3c';
+            ctx.fillRect(ox + 22, 16 + bob, 4, 1);
+        }
+    }
+
+    scene.textures.addSpriteSheet(charKey, canvas, {
+        frameWidth: FRAME_SIZE,
+        frameHeight: FRAME_SIZE
+    });
+}
+
+// --- 16-Bit Piksel Sanat Dokuları ---
+function generatePixelArtTextures(scene) {
+    const makeTex = (key, w, h, drawFn) => {
+        if (scene.textures.exists(key)) return;
+        const g = scene.make.graphics({ x: 0, y: 0, add: false });
+        drawFn(g);
+        g.generateTexture(key, w, h);
+        g.destroy();
+    };
+
+    makeTex('pxGroundGrass', 32, 32, (g) => {
+        g.fillStyle(0x6b4226, 1).fillRect(0, 8, 32, 24);
+        g.fillStyle(0x52311b, 1).fillRect(4, 14, 4, 4).fillRect(20, 18, 4, 4).fillRect(10, 24, 4, 4);
+        g.fillStyle(0x4ea846, 1).fillRect(0, 0, 32, 8);
+        g.fillStyle(0x7fd15b, 1).fillRect(0, 0, 32, 4);
+        g.fillStyle(0x4ea846, 1).fillRect(4, 8, 4, 3).fillRect(18, 8, 4, 4).fillRect(26, 8, 2, 2);
+    });
+
+    makeTex('pxGroundDirt', 32, 32, (g) => {
+        g.fillStyle(0x5c3820, 1).fillRect(0, 0, 32, 32);
+        g.fillStyle(0x472916, 1).fillRect(2, 4, 6, 4).fillRect(16, 10, 6, 4).fillRect(8, 20, 6, 4).fillRect(22, 24, 6, 4);
+        g.fillStyle(0x73492c, 1).fillRect(12, 4, 4, 4).fillRect(24, 14, 4, 4);
+    });
+
+    makeTex('pxPlatform', 32, 16, (g) => {
+        g.fillStyle(0x8c5327, 1).fillRect(0, 4, 32, 12);
+        g.fillStyle(0x633919, 1).fillRect(0, 14, 32, 2).fillRect(14, 6, 2, 8);
+        g.fillStyle(0x57b849, 1).fillRect(0, 0, 32, 5);
+        g.fillStyle(0x9be36b, 1).fillRect(0, 0, 32, 2);
+        g.fillStyle(0xc48249, 1).fillRect(4, 6, 6, 3).fillRect(20, 7, 6, 3);
+    });
+
+    makeTex('pxMovingPlat', 48, 16, (g) => {
+        g.fillStyle(0x3b5878, 1).fillRect(0, 2, 48, 12);
+        g.fillStyle(0x6897c9, 1).fillRect(0, 0, 48, 4);
+        g.fillStyle(0x23354a, 1).fillRect(0, 13, 48, 3);
+        g.fillStyle(0xffc857, 1).fillRect(6, 6, 4, 4).fillRect(22, 6, 4, 4).fillRect(38, 6, 4, 4);
+    });
+
+    makeTex('pxSpike', 32, 16, (g) => {
+        g.fillStyle(0x4a4e58, 1).fillRect(0, 13, 32, 3);
+        for (let i = 0; i < 4; i++) {
+            const sx = i * 8;
+            g.fillStyle(0xd9e2ec, 1);
+            g.fillTriangle(sx + 4, 1, sx, 13, sx + 8, 13);
+            g.fillStyle(0x829ab1, 1);
+            g.fillTriangle(sx + 4, 1, sx + 4, 13, sx + 8, 13);
+        }
+    });
+
+    makeTex('pxHeart', 16, 16, (g) => {
+        g.fillStyle(0xff477e, 1);
+        g.fillRect(2, 2, 4, 4).fillRect(10, 2, 4, 4);
+        g.fillRect(1, 4, 14, 5);
+        g.fillRect(3, 9, 10, 3);
+        g.fillRect(5, 12, 6, 2);
+        g.fillRect(7, 14, 2, 1);
+        g.fillStyle(0xffb3c6, 1);
+        g.fillRect(3, 3, 2, 2);
+    });
+
+    makeTex('pxFlag', 32, 64, (g) => {
+        g.fillStyle(0xf0ead6, 1).fillRect(6, 4, 4, 56);
+        g.fillStyle(0xffd166, 1).fillRect(5, 2, 6, 4);
+        g.fillStyle(0x5c3a21, 1).fillRect(3, 59, 10, 5);
+        g.fillStyle(0xff5e7e, 1).fillRect(10, 8, 18, 12);
+        g.fillStyle(0xff9ebb, 1).fillRect(12, 10, 12, 4);
+    });
+
+    makeTex('pxCheckpointOff', 24, 48, (g) => {
+        g.fillStyle(0xcbd2d9, 1).fillRect(6, 4, 4, 40);
+        g.fillStyle(0x52606d, 1).fillRect(3, 43, 10, 5);
+        g.fillStyle(0x7b8794, 1).fillRect(10, 8, 12, 10);
+    });
+
+    makeTex('pxCheckpointOn', 24, 48, (g) => {
+        g.fillStyle(0xfff3b0, 1).fillRect(6, 4, 4, 40);
+        g.fillStyle(0x5c3a21, 1).fillRect(3, 43, 10, 5);
+        g.fillStyle(0xffb703, 1).fillRect(10, 8, 12, 10);
+        g.fillStyle(0xfff3b0, 1).fillRect(12, 10, 6, 4);
+    });
+
+    makeTex('pxTree', 64, 80, (g) => {
+        g.fillStyle(0x6e4226, 1).fillRect(26, 44, 12, 36);
+        g.fillStyle(0x4a2b17, 1).fillRect(32, 44, 6, 36);
+        g.fillStyle(0x2d7a47, 1).fillRect(8, 22, 48, 24).fillRect(14, 10, 36, 14);
+        g.fillStyle(0x4cb859, 1).fillRect(12, 18, 40, 14).fillRect(18, 8, 28, 12);
+        g.fillStyle(0xffb7c5, 1).fillRect(16, 14, 4, 4).fillRect(42, 22, 4, 4).fillRect(28, 28, 4, 4);
+    });
+
+    makeTex('pxFlowers', 24, 16, (g) => {
+        g.fillStyle(0x4ea846, 1).fillRect(2, 10, 20, 6);
+        g.fillStyle(0xff758f, 1).fillRect(4, 5, 4, 4).fillRect(16, 6, 4, 4);
+        g.fillStyle(0xffe66d, 1).fillRect(10, 3, 4, 4).fillRect(5, 6, 2, 2).fillRect(17, 7, 2, 2);
+    });
+
+    makeTex('pxSign', 24, 24, (g) => {
+        g.fillStyle(0x5c3820, 1).fillRect(10, 12, 4, 12);
+        g.fillStyle(0xc98a4b, 1).fillRect(2, 2, 20, 12);
+        g.fillStyle(0x7a4b26, 1).fillRect(4, 4, 16, 2).fillRect(4, 8, 12, 2);
+    });
+
+    makeTex('pxWarnSign', 24, 24, (g) => {
+        g.fillStyle(0x5c3820, 1).fillRect(10, 14, 4, 10);
+        g.fillStyle(0xffc857, 1).fillRect(3, 2, 18, 13);
+        g.fillStyle(0x241c2e, 1).fillRect(11, 4, 2, 5).fillRect(11, 11, 2, 2);
+    });
+
+    makeTex('pxCloud', 96, 32, (g) => {
+        g.fillStyle(0xffffff, 0.85);
+        g.fillRect(16, 12, 64, 14);
+        g.fillRect(26, 6, 40, 8);
+        g.fillRect(8, 16, 16, 8);
+        g.fillRect(72, 16, 16, 8);
+    });
+
+    makeTex('pxMountain', 240, 110, (g) => {
+        g.fillStyle(0x6d7fa3, 0.65);
+        for (let row = 0; row < 110; row += 4) {
+            const halfW = Math.max(8, Math.floor((row / 110) * 116));
+            g.fillRect(120 - halfW, row, halfW * 2, 4);
+        }
+        g.fillStyle(0xf4f7fb, 0.7);
+        g.fillRect(108, 12, 24, 8).fillRect(98, 20, 44, 8);
+    });
+
+    makeTex('pxConvertible', 128, 48, (g) => {
+        g.fillStyle(0x5c3820, 1).fillRect(32, 8, 52, 14);
+        g.fillStyle(0xd8b899, 1).fillRect(12, 18, 104, 18).fillRect(20, 14, 72, 6);
+        g.fillStyle(0xb59170, 1).fillRect(12, 28, 104, 4);
+        g.fillStyle(0xeef6ff, 1).fillRect(90, 10, 6, 10);
+        g.fillStyle(0xfff3b0, 1).fillRect(114, 21, 4, 6);
+        g.fillStyle(0x22252c, 1).fillRect(24, 32, 18, 14).fillRect(86, 32, 18, 14);
+        g.fillStyle(0xd9e2ec, 1).fillRect(28, 36, 10, 6).fillRect(90, 36, 10, 6);
+    });
+
+    makeTex('pxFinalFallback', 640, 360, (g) => {
+        for (let y = 0; y < 220; y += 10) {
+            g.fillStyle(y < 110 ? 0x3b4d7a : 0xf4a261, 1).fillRect(0, y, 640, 10);
+        }
+        g.fillStyle(0x4ea846, 1).fillRect(0, 220, 640, 140);
+        g.fillStyle(0x6e4226, 1).fillRect(470, 110, 24, 110);
+        g.fillStyle(0x4cb859, 1).fillRect(420, 50, 124, 68).fillRect(442, 32, 80, 24);
+        g.fillStyle(0xffb7c5, 1).fillRect(436, 66, 8, 8).fillRect(508, 74, 8, 8);
+        g.fillStyle(0xfce4d6, 1).fillRect(272, 152, 24, 24);
+        g.fillStyle(0xfbe0cf, 1).fillRect(276, 158, 16, 12);
+        g.fillStyle(0x2e8b57, 1).fillRect(279, 162, 3, 3).fillRect(286, 162, 3, 3);
+        g.fillStyle(0xf4b28a, 1).fillRect(270, 176, 28, 36);
+        g.fillStyle(0xf5d5be, 1).fillRect(326, 150, 22, 22);
+        g.fillStyle(0x3b2314, 1).fillRect(326, 146, 22, 8);
+        g.fillStyle(0xd7b899, 1).fillRect(324, 172, 26, 22);
+        g.fillStyle(0x1b2234, 1).fillRect(326, 194, 10, 18).fillRect(338, 194, 10, 18);
+        g.fillStyle(0xff477e, 1).fillRect(306, 132, 6, 6).fillRect(314, 132, 6, 6).fillRect(308, 138, 10, 6);
+    });
+}
+
+function registerCharacterAnimations(scene) {
+    ['esranur', 'msefa'].forEach((key) => {
+        ensureCharacterSpritesheet(scene, key);
+
+        const animIdle = `${key}_idle`;
+        const animRun = `${key}_run`;
+        const animJump = `${key}_jump`;
+        const animWin = `${key}_win`;
+
+        if (!scene.anims.exists(animIdle)) {
+            scene.anims.create({
+                key: animIdle,
+                frames: scene.anims.generateFrameNumbers(key, { start: 0, end: 1 }),
+                frameRate: 3,
+                repeat: -1
+            });
+        }
+        if (!scene.anims.exists(animRun)) {
+            scene.anims.create({
+                key: animRun,
+                frames: scene.anims.generateFrameNumbers(key, { start: 2, end: 5 }),
+                frameRate: 10,
+                repeat: -1
+            });
+        }
+        if (!scene.anims.exists(animJump)) {
+            scene.anims.create({
+                key: animJump,
+                frames: [{ key, frame: 6 }],
+                frameRate: 1,
+                repeat: 0
+            });
+        }
+        if (!scene.anims.exists(animWin)) {
+            scene.anims.create({
+                key: animWin,
+                frames: scene.anims.generateFrameNumbers(key, { start: 7, end: 8 }),
+                frameRate: 6,
+                repeat: -1
+            });
+        }
+    });
+}
+
+function playCharAnim(sprite, charKey, state) {
+    if (!sprite || !sprite.anims) return;
+    const targetKey = `${charKey}_${state}`;
+    if (sprite.anims.currentAnim && sprite.anims.currentAnim.key === targetKey && sprite.anims.isPlaying) {
+        return;
+    }
+    sprite.play(targetKey, true);
+}
+
+// --- Yükleme Sahnesi ---
+class BootScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'BootScene' });
+    }
+
+    preload() {
+        generatePixelArtTextures(this);
+
+        this.load.spritesheet('esranur', ASSETS.esranurSheet, {
+            frameWidth: FRAME_SIZE,
+            frameHeight: FRAME_SIZE
+        });
+        this.load.spritesheet('msefa', ASSETS.msefaSheet, {
+            frameWidth: FRAME_SIZE,
+            frameHeight: FRAME_SIZE
+        });
+        this.load.image('finalPortrait', ASSETS.finalPortrait);
+
+        this.load.on('loaderror', (file) => {
+            console.warn('Dış kaynak yüklenemedi (piksel yedek kullanılacak):', file && file.key, file && file.url);
+        });
+    }
+
+    create() {
+        registerCharacterAnimations(this);
+        bgMusic.startImmediate();
+        this.scene.start('MainMenuScene');
+    }
+}
+
+// --- Ana Menü Sahnesi ---
+class MainMenuScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'MainMenuScene' });
+    }
+
+    create() {
+        bgMusic.startImmediate();
+
+        this.cameras.main.setBackgroundColor('#241c33');
+        this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'pxMountain').setOrigin(0, 0).setAlpha(0.45);
+        this.clouds = this.add.tileSprite(0, 64, GAME_WIDTH, 64, 'pxCloud').setOrigin(0, 0).setAlpha(0.75);
+
+        for (let gx = 0; gx < GAME_WIDTH; gx += 32) {
+            this.add.image(gx + 16, GROUND_Y + 16, 'pxGroundGrass');
+            this.add.image(gx + 16, GROUND_Y + 48, 'pxGroundDirt');
+        }
+        this.add.image(810, GROUND_Y - 40, 'pxTree').setScale(1.2);
+        this.add.image(140, GROUND_Y - 8, 'pxFlowers');
+        this.add.image(680, GROUND_Y - 8, 'pxFlowers');
+
+        createSoundToggleButton(this, GAME_WIDTH - 24, 18, 1, 0);
+
+        this.add.text(GAME_WIDTH / 2, 92, 'Mario mu? Yaani... Belki Biraz', {
+            fontSize: '42px',
+            fontStyle: 'bold',
+            color: '#fff6ee',
+            stroke: '#1b1324',
+            strokeThickness: 6
+        }).setOrigin(0.5);
+
+        this.add.text(GAME_WIDTH / 2, 142, '16-Bit Pixel Art  •  Esranur & M. Sefa', {
+            fontSize: '18px',
+            color: '#ffd6b8'
+        }).setOrigin(0.5);
+
+        this.menuEsranur = this.add.sprite(GAME_WIDTH / 2 - 42, GROUND_Y, 'esranur').setOrigin(0.5, 1).setScale(1.8);
+        this.menuMsefa = this.add.sprite(GAME_WIDTH / 2 + 42, GROUND_Y, 'msefa').setOrigin(0.5, 1).setScale(1.8);
+        playCharAnim(this.menuEsranur, 'esranur', 'idle');
+        playCharAnim(this.menuMsefa, 'msefa', 'idle');
+
+        const makePixelBtn = (x, y, w, h, label, bgHex, borderHex, onClick) => {
+            const container = this.add.container(x, y);
+            const g = this.add.graphics();
+            g.fillStyle(0x000000, 0.45).fillRect(-w / 2 + 4, -h / 2 + 4, w, h);
+            g.fillStyle(bgHex, 1).fillRect(-w / 2, -h / 2, w, h);
+            g.lineStyle(3, borderHex, 1).strokeRect(-w / 2, -h / 2, w, h);
+
+            const txt = this.add.text(0, 0, label, {
+                fontSize: '22px',
+                fontStyle: 'bold',
+                color: '#fffaf5'
+            }).setOrigin(0.5);
+
+            container.add([g, txt]);
+            container.setSize(w, h);
+            container.setInteractive({ useHandCursor: true });
+
+            container.on('pointerover', () => container.setScale(1.04));
+            container.on('pointerout', () => container.setScale(1));
+            container.on('pointerdown', () => {
+                bgMusic.unlockOnInteraction();
+                onClick();
+            });
+        };
+
+        makePixelBtn(GAME_WIDTH / 2 - 135, 385, 220, 56, '▶ BAŞLA', 0xc9643b, 0xffd6b8, () => {
+            currentLevel = 1;
+            collectedHeartsTotal = 0;
+            possibleHeartsTotal = 0;
+            this.scene.start('Level1Scene');
+        });
+
+        makePixelBtn(GAME_WIDTH / 2 + 135, 385, 220, 56, '📖 ARŞİV', 0x3b5878, 0xcbe4ff, () => {
+            this.scene.start('ArchiveScene');
+        });
+    }
+
+    update() {
+        if (this.clouds) {
+            this.clouds.tilePositionX += 0.25;
+        }
+    }
+}
+
+// --- Arşiv Sahnesi (Bölüm Seçimi dahil) ---
+class ArchiveScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'ArchiveScene' });
+    }
+
+    create() {
+        this.cameras.main.setBackgroundColor('#16121e');
+
+        this.add.text(32, 22, '📖 OYUN ARŞİVİ', {
+            fontSize: '28px',
+            fontStyle: 'bold',
+            color: '#fff4ea'
+        });
+
+        createSoundToggleButton(this, GAME_WIDTH - 165, 24, 1, 0);
+
+        const backBtn = this.add.text(GAME_WIDTH - 32, 24, '✕ ANA MENÜ', {
+            fontSize: '17px',
+            fontStyle: 'bold',
+            color: '#fff4ea',
+            backgroundColor: '#3a2c44',
+            padding: { x: 14, y: 7 }
+        }).setOrigin(1, 0).setInteractive({ useHandCursor: true });
+
+        backBtn.on('pointerdown', () => this.scene.start('MainMenuScene'));
+
+        const tabs = [
+            { key: 'levels', label: 'BÖLÜMLER' },
+            { key: 'notes', label: 'NOTLAR' },
+            { key: 'poem', label: 'ŞİİR' },
+            { key: 'characters', label: 'KARAKTERLER' },
+            { key: 'final_art', label: 'FİNAL' }
+        ];
+
+        this.tabButtons = {};
+        tabs.forEach((t, idx) => {
+            const btn = this.add.text(112 + idx * 184, 86, t.label, {
+                fontSize: '15px',
+                fontStyle: 'bold',
+                color: '#ffffff',
+                backgroundColor: '#282136',
+                padding: { x: 14, y: 8 }
+            }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+
+            btn.on('pointerdown', () => this.selectTab(t.key));
+            this.tabButtons[t.key] = btn;
+        });
+
+        const panelG = this.add.graphics();
+        panelG.fillStyle(0x1f192b, 1).fillRect(32, 122, GAME_WIDTH - 64, GAME_HEIGHT - 150);
+        panelG.lineStyle(3, 0xf4b28a, 0.55).strokeRect(32, 122, GAME_WIDTH - 64, GAME_HEIGHT - 150);
+
+        this.contentContainer = this.add.container(0, 0);
+        this.selectTab('levels');
+    }
+
+    selectTab(key) {
+        Object.keys(this.tabButtons).forEach((k) => {
+            this.tabButtons[k].setBackgroundColor(k === key ? '#c9643b' : '#282136');
+        });
+        this.contentContainer.removeAll(true);
+
+        if (key === 'levels') {
+            const prog = loadProgress();
+            const info = this.add.text(GAME_WIDTH / 2, 150, `Açık Bölüm: ${prog.unlockedLevel}/${TOTAL_PLATFORM_LEVELS}  •  İstediğin bölüme doğrudan geçebilirsin`, {
+                fontSize: '16px',
+                color: '#ffd6b8'
+            }).setOrigin(0.5);
+            this.contentContainer.add(info);
+
+            for (let lv = 1; lv <= TOTAL_PLATFORM_LEVELS; lv++) {
+                const col = (lv - 1) % 3;
+                const row = Math.floor((lv - 1) / 3);
+                const bx = 210 + col * 270;
+                const by = 245 + row * 135;
+                const isUnlocked = lv <= prog.unlockedLevel;
+                const charName = lv % 2 === 1 ? 'Esranur' : 'M. Sefa';
+                const bestH = prog.bestHeartsByLevel[lv] || 0;
+
+                const box = this.add.rectangle(bx, by, 230, 96, isUnlocked ? 0x2d2440 : 0x221d2d)
+                    .setStrokeStyle(2, isUnlocked ? 0xffd6b8 : 0x5c536b)
+                    .setInteractive({ useHandCursor: true });
+
+                const t1 = this.add.text(bx, by - 22, `${lv}. BÖLÜM (${charName})`, {
+                    fontSize: '17px',
+                    fontStyle: 'bold',
+                    color: isUnlocked ? '#fff6ee' : '#9c92ad'
+                }).setOrigin(0.5);
+
+                const t2 = this.add.text(bx, by + 8, `En İyi Kalp: ♥ ${bestH}`, {
+                    fontSize: '15px',
+                    color: '#ff9ebb'
+                }).setOrigin(0.5);
+
+                const t3 = this.add.text(bx, by + 30, isUnlocked ? '▶ Oyna' : '🔓 Test / Oyna', {
+                    fontSize: '13px',
+                    color: '#cbb8d4'
+                }).setOrigin(0.5);
+
+                box.on('pointerdown', () => {
+                    currentLevel = lv;
+                    collectedHeartsTotal = 0;
+                    possibleHeartsTotal = 0;
+                    this.scene.start(`Level${lv}Scene`);
+                });
+
+                this.contentContainer.add([box, t1, t2, t3]);
+            }
+
+            const finalBtn = this.add.text(GAME_WIDTH / 2, 512, '✨ 7. Bölüm / Final Sahnesini İzle', {
+                fontSize: '17px',
+                fontStyle: 'bold',
+                color: '#fff6ee',
+                backgroundColor: '#5c3c6b',
+                padding: { x: 18, y: 9 }
+            }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+
+            finalBtn.on('pointerdown', () => this.scene.start('FinalScene'));
+            this.contentContainer.add(finalBtn);
+        } else if (key === 'notes') {
+            endOfLevelNotes.forEach((note, i) => {
+                const y = 146 + i * 64;
+                const badge = this.add.text(56, y, `${i + 1}. BÖLÜM`, {
+                    fontSize: '15px',
+                    fontStyle: 'bold',
+                    color: '#ffd6b8',
+                    backgroundColor: '#312742',
+                    padding: { x: 8, y: 4 }
+                });
+                const txt = this.add.text(162, y + 2, note, {
+                    fontSize: '15.5px',
+                    color: '#fff6ee',
+                    wordWrap: { width: 730, useAdvancedWrap: true }
+                });
+                this.contentContainer.add([badge, txt]);
+            });
+        } else if (key === 'poem') {
+            const title = this.add.text(GAME_WIDTH / 2, 146, 'Sana Geldim', {
+                fontSize: '22px',
+                fontStyle: 'bold',
+                color: '#ffd6b8'
+            }).setOrigin(0.5, 0);
+
+            const body = this.add.text(GAME_WIDTH / 2, 188, finalPoem.join('\n'), {
+                fontSize: '18.5px',
+                color: '#fff6ee',
+                align: 'center',
+                lineSpacing: 7
+            }).setOrigin(0.5, 0);
+
+            this.contentContainer.add([title, body]);
+        } else if (key === 'characters') {
+            const g = this.add.graphics();
+            g.fillStyle(0x282136, 1).fillRect(64, 152, 395, 360).fillRect(501, 152, 395, 360);
+            this.contentContainer.add(g);
+
+            const esSprite = this.add.sprite(261, 310, 'esranur').setOrigin(0.5, 1).setScale(2.2);
+            const msSprite = this.add.sprite(698, 310, 'msefa').setOrigin(0.5, 1).setScale(2.2);
+            playCharAnim(esSprite, 'esranur', 'idle');
+            playCharAnim(msSprite, 'msefa', 'idle');
+
+            const esLbl = this.add.text(261, 355, 'Esranur (1, 3, 5. Bölüm)', {
+                fontSize: '18px', fontStyle: 'bold', color: '#ffd6b8'
+            }).setOrigin(0.5);
+            const esSub = this.add.text(261, 392, `Sprite Sheet: ${ASSETS.esranurSheet}`, {
+                fontSize: '13px', color: '#cbb8d4'
+            }).setOrigin(0.5);
+
+            const msLbl = this.add.text(698, 355, 'M. Sefa (2, 4, 6. Bölüm)', {
+                fontSize: '18px', fontStyle: 'bold', color: '#ffd6b8'
+            }).setOrigin(0.5);
+            const msSub = this.add.text(698, 392, `Sprite Sheet: ${ASSETS.msefaSheet}`, {
+                fontSize: '13px', color: '#cbb8d4'
+            }).setOrigin(0.5);
+
+            this.contentContainer.add([esSprite, msSprite, esLbl, esSub, msLbl, msSub]);
+        } else if (key === 'final_art') {
+            const hasExt = this.textures.exists('finalPortrait') && this.textures.get('finalPortrait').key !== '__MISSING';
+            const texKey = hasExt ? 'finalPortrait' : 'pxFinalFallback';
+            const img = this.add.image(GAME_WIDTH / 2, 336, texKey);
+            const scale = Math.min(820 / Math.max(1, img.width), 370 / Math.max(1, img.height));
+            img.setScale(scale);
+            this.contentContainer.add(img);
+        }
+    }
+}
+
+// --- Temel Kaydırmalı 16-Bit Platform Sahnesi ---
+class BasePlatformScene extends Phaser.Scene {
+    constructor(sceneKey, charKey, levelNumber, charLabel) {
+        super({ key: sceneKey });
+        this.charKey = charKey;
+        this.levelNumber = levelNumber;
+        this.charLabel = charLabel;
+    }
+
+    create() {
+        this.levelCompleted = false;
+        this.isRespawning = false;
+        this.isPaused = false;
+        this.checkpointActivated = false;
+        this.elapsedMs = 0;
+        this.levelHearts = 0;
+
+        // Mario hissiyatı: Coyote Time & Jump Buffering
+        this.coyoteTimer = 0;
+        this.jumpBufferTimer = 0;
+        this.prevJumpHeld = false;
+
+        window.touchControls.left = false;
+        window.touchControls.right = false;
+        window.touchControls.jump = false;
+
+        this.physics.world.setBounds(0, 0, LEVEL_WIDTH, GAME_HEIGHT + 120);
+        this.cameras.main.setBounds(0, 0, LEVEL_WIDTH, GAME_HEIGHT);
+
+        const skyColors = ['#6ec6f0', '#7fd1d9', '#9bd69e', '#f2cf8d', '#f2a97e', '#df8476'];
+        this.cameras.main.setBackgroundColor(skyColors[(this.levelNumber - 1) % skyColors.length]);
+
+        // Paralaks arka plan katmanları
+        this.bgMountains = this.add.tileSprite(0, GROUND_Y - 106, GAME_WIDTH, 110, 'pxMountain')
+            .setOrigin(0, 0).setScrollFactor(0).setAlpha(0.55);
+        this.bgClouds = this.add.tileSprite(0, 56, GAME_WIDTH, 48, 'pxCloud')
+            .setOrigin(0, 0).setScrollFactor(0).setAlpha(0.8);
+
+        for (let bx = 90; bx < LEVEL_WIDTH; bx += 260) {
+            this.add.image(bx, GROUND_Y - 36, 'pxTree').setAlpha(0.45).setScale(0.85);
+        }
+
+        // Zemin (çukurları atlayarak döşenir)
+        this.platforms = this.physics.add.staticGroup();
+        const pits = this.getPitRanges();
+
+        for (let x = 0; x < LEVEL_WIDTH; x += 32) {
+            const inPit = pits.some(([pStart, pEnd]) => x >= pStart && x < pEnd);
+            if (!inPit) {
+                const gTop = this.platforms.create(x + 16, GROUND_Y + 16, 'pxGroundGrass');
+                gTop.refreshBody();
+                const gBot = this.platforms.create(x + 16, GROUND_Y + 48, 'pxGroundDirt');
+                gBot.refreshBody();
+            }
+        }
+
+        this.buildLevelContent();
+
+        // Hareketli platformlar (dinamik gövde; update içinde body.reset ile taşınır)
+        this.movingPlatforms = [];
+        this.getMovingPlatformDefs().forEach((def) => {
+            const mp = this.physics.add.sprite(def.x, def.y, 'pxMovingPlat');
+            mp.body.setAllowGravity(false);
+            mp.body.setImmovable(true);
+            mp.setScale(def.scaleX || 1.4, 1);
+            mp.body.setSize(48, 16, true);
+            this.movingPlatforms.push({
+                sprite: mp,
+                x: def.x,
+                y: def.y,
+                rangeX: def.rangeX || 0,
+                rangeY: def.rangeY || 0,
+                speed: def.speed || 1.6,
+                phase: def.phase || 0
+            });
+        });
+
+        // Diken engelleri
+        this.spikes = this.physics.add.staticGroup();
+        this.getSpikePositions().forEach(([sx, sy]) => {
+            const sp = this.spikes.create(sx, sy, 'pxSpike');
+            sp.refreshBody();
+            sp.body.setSize(26, 10);
+            sp.body.setOffset(3, 6);
+        });
+
+        // Bölüm Ortası Kayıt Noktası (yalnızca refreshBody ile hizalı hitbox)
+        const [cpX, cpY] = this.getCheckpointPosition();
+        this.checkpoint = this.physics.add.staticSprite(cpX, cpY, 'pxCheckpointOff').setOrigin(0.5, 1).setScale(1.15);
+        this.checkpoint.refreshBody();
+
+        // Oyuncu fizik gövdesi (24x42) + 16-bit karakter sprite'ı (ayak tabanına hizalı)
+        this.spawnX = 80;
+        this.spawnY = GROUND_Y - 36;
+        this.playerBody = this.physics.add.sprite(this.spawnX, this.spawnY, 'pxGroundGrass').setVisible(false);
+        this.playerBody.body.setSize(24, 42);
+        this.playerBody.setCollideWorldBounds(false);
+
+        this.playerSprite = this.add.sprite(this.spawnX, this.spawnY + 21, this.charKey)
+            .setOrigin(0.5, 1)
+            .setScale(1.25);
+        playCharAnim(this.playerSprite, this.charKey, 'idle');
+
+        this.cameras.main.startFollow(this.playerBody, true, 0.12, 0.12);
+
+        // Çarpışmalar
+        this.physics.add.collider(this.playerBody, this.platforms);
+        this.movingPlatforms.forEach((m) => {
+            this.physics.add.collider(this.playerBody, m.sprite);
+        });
+        this.physics.add.overlap(this.playerBody, this.spikes, this.hitHazard, null, this);
+        this.physics.add.overlap(this.playerBody, this.checkpoint, this.activateCheckpoint, null, this);
+
+        // Kalpler
+        const heartPositions = this.getHeartPositions();
+        this.heartsInLevel = heartPositions.length;
+        this.hearts = this.physics.add.group({ allowGravity: false });
+        heartPositions.forEach(([hx, hy]) => {
+            const h = this.hearts.create(hx, hy, 'pxHeart').setScale(1.45);
+            h.body.setSize(16, 16);
+        });
+        this.physics.add.overlap(this.playerBody, this.hearts, this.collectHeart, null, this);
+
+        // Bitiş bayrağı (yalnızca refreshBody ile hizalı hitbox)
+        const goalX = LEVEL_WIDTH - 110;
+        this.goal = this.physics.add.staticSprite(goalX, GROUND_Y, 'pxFlag').setOrigin(0.5, 1).setScale(1.25);
+        this.goal.refreshBody();
+        this.physics.add.overlap(this.playerBody, this.goal, this.reachGoal, null, this);
+
+        // Sabit HUD
+        this.add.text(20, 16, `BÖLÜM ${this.levelNumber}/6 • ${this.charLabel}`, {
+            fontSize: '17px',
+            fontStyle: 'bold',
+            color: '#fff8f0',
+            backgroundColor: 'rgba(24,18,32,0.78)',
+            padding: { x: 10, y: 6 }
+        }).setScrollFactor(0).setDepth(150);
+
+        this.heartText = this.add.text(20, 54, `♥ 0/${this.heartsInLevel}`, {
+            fontSize: '16px',
+            fontStyle: 'bold',
+            color: '#ff9ebb',
+            backgroundColor: 'rgba(24,18,32,0.78)',
+            padding: { x: 10, y: 5 }
+        }).setScrollFactor(0).setDepth(150);
+
+        this.timerText = this.add.text(GAME_WIDTH - 290, 16, '00:00', {
+            fontSize: '16px',
+            fontStyle: 'bold',
+            color: '#fff8f0',
+            backgroundColor: 'rgba(24,18,32,0.78)',
+            padding: { x: 10, y: 6 }
+        }).setOrigin(1, 0).setScrollFactor(0).setDepth(150);
+
+        // Dokunmatik kontrol aç/kapa tuşu
+        const isTouchDevice = !!(this.sys.game.device && this.sys.game.device.input && this.sys.game.device.input.touch);
+        this.touchVisible = showTouchControlsOverride !== null ? showTouchControlsOverride : isTouchDevice;
+
+        const touchToggleBtn = this.add.text(GAME_WIDTH - 242, 16, '🎮', {
+            fontSize: '16px',
+            fontStyle: 'bold',
+            color: '#ffffff',
+            backgroundColor: this.touchVisible ? '#c9643b' : '#241c2e',
+            padding: { x: 8, y: 6 }
+        }).setOrigin(1, 0).setScrollFactor(0).setDepth(200).setInteractive({ useHandCursor: true });
+
+        touchToggleBtn.on('pointerdown', () => {
+            this.touchVisible = !this.touchVisible;
+            showTouchControlsOverride = this.touchVisible;
+            touchToggleBtn.setBackgroundColor(this.touchVisible ? '#c9643b' : '#241c2e');
+            this.setTouchButtonsVisible(this.touchVisible);
+        });
+
+        // Hızlı Yeniden Başlat tuşu
+        const restartBtn = this.add.text(GAME_WIDTH - 196, 16, '↻', {
+            fontSize: '16px',
+            fontStyle: 'bold',
+            color: '#ffffff',
+            backgroundColor: '#241c2e',
+            padding: { x: 9, y: 6 }
+        }).setOrigin(1, 0).setScrollFactor(0).setDepth(200).setInteractive({ useHandCursor: true });
+
+        restartBtn.on('pointerdown', () => {
+            collectedHeartsTotal = Math.max(0, collectedHeartsTotal - this.levelHearts);
+            this.scene.restart();
+        });
+
+        // Duraklat tuşu
+        this.pauseBtn = this.add.text(GAME_WIDTH - 150, 16, '⏸', {
+            fontSize: '16px',
+            fontStyle: 'bold',
+            color: '#ffffff',
+            backgroundColor: '#241c2e',
+            padding: { x: 9, y: 6 }
+        }).setOrigin(1, 0).setScrollFactor(0).setDepth(200).setInteractive({ useHandCursor: true });
+
+        this.pauseBtn.on('pointerdown', () => this.togglePause());
+
+        createSoundToggleButton(this, GAME_WIDTH - 96, 16, 1, 0);
+
+        const menuBtn = this.add.text(GAME_WIDTH - 20, 16, 'MENÜ', {
+            fontSize: '16px',
+            fontStyle: 'bold',
+            color: '#ffffff',
+            backgroundColor: 'rgba(24,18,32,0.85)',
+            padding: { x: 10, y: 6 }
+        }).setOrigin(1, 0).setScrollFactor(0).setDepth(200).setInteractive({ useHandCursor: true });
+
+        menuBtn.on('pointerdown', () => this.scene.start('MainMenuScene'));
+
+        // Duraklatma ekranı katmanı
+        this.pauseOverlay = this.add.container(0, 0).setScrollFactor(0).setDepth(190).setVisible(false);
+        const dimBg = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x0e0a14, 0.72);
+        const pauseTitle = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 42, 'OYUN DURAKLATILDI', {
+            fontSize: '30px',
+            fontStyle: 'bold',
+            color: '#fff6ee'
+        }).setOrigin(0.5);
+        const resumeBtn = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 22, '▶ Devam Et (P / ESC)', {
+            fontSize: '20px',
+            fontStyle: 'bold',
+            color: '#fffaf5',
+            backgroundColor: '#c9643b',
+            padding: { x: 18, y: 10 }
+        }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+        resumeBtn.on('pointerdown', () => this.togglePause());
+        this.pauseOverlay.add([dimBg, pauseTitle, resumeBtn]);
+
+        // Ok tuşları + Space + WASD + P/ESC/R kısayolları
+        this.cursors = this.input.keyboard.createCursorKeys();
+        this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+        this.wasd = this.input.keyboard.addKeys({
+            up: Phaser.Input.Keyboard.KeyCodes.W,
+            left: Phaser.Input.Keyboard.KeyCodes.A,
+            right: Phaser.Input.Keyboard.KeyCodes.D
+        });
+
+        this.input.keyboard.on('keydown-P', () => this.togglePause());
+        this.input.keyboard.on('keydown-ESC', () => this.togglePause());
+        this.input.keyboard.on('keydown-R', () => {
+            if (!this.levelCompleted) {
+                collectedHeartsTotal = Math.max(0, collectedHeartsTotal - this.levelHearts);
+                this.scene.restart();
+            }
+        });
+
+        this.createMobileButtons();
+        this.setTouchButtonsVisible(this.touchVisible);
+    }
+
+    togglePause() {
+        if (this.levelCompleted) return;
+        this.isPaused = !this.isPaused;
+        this.pauseOverlay.setVisible(this.isPaused);
+        this.pauseBtn.setText(this.isPaused ? '▶' : '⏸');
+        if (this.isPaused) {
+            this.physics.world.pause();
+            window.touchControls.left = false;
+            window.touchControls.right = false;
+            window.touchControls.jump = false;
+        } else {
+            this.physics.world.resume();
+        }
+    }
+
+    // Tek yönlü (One-Way) Mario platformu
+    addPlat(x, y, scaleX = 2.5) {
+        const p = this.platforms.create(x, y, 'pxPlatform');
+        p.setScale(scaleX, 1.25).refreshBody();
+        p.body.checkCollision.down = false;
+        p.body.checkCollision.left = false;
+        p.body.checkCollision.right = false;
+    }
+
+    addDecor(x, y, texKey, scale = 1) {
+        return this.add.image(x, y, texKey).setScale(scale);
+    }
+
+    getPitRanges() {
+        return [[520, 616], [1280, 1408]];
+    }
+
+    getCheckpointPosition() {
+        return [1080, GROUND_Y];
+    }
+
+    getMovingPlatformDefs() {
+        return [{ x: 960, y: 430, rangeX: 95, rangeY: 0, speed: 1.5, phase: 0 }];
+    }
+
+    getSpikePositions() {
+        return [[790, GROUND_Y - 8], [1640, GROUND_Y - 8]];
+    }
+
+    buildLevelContent() {
+        this.addDecor(150, GROUND_Y - 8, 'pxSign', 1.2);
+        this.addDecor(230, GROUND_Y - 8, 'pxFlowers', 1.2);
+        this.addDecor(410, GROUND_Y - 40, 'pxTree', 1.1);
+        this.addDecor(492, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addPlat(320, 455, 2.5);
+        this.addPlat(710, 420, 2.2);
+        this.addPlat(1150, 385, 2.4);
+        this.addPlat(1520, 445, 2.4);
+        this.addPlat(1860, 370, 2.5);
+        this.addDecor(1980, GROUND_Y - 8, 'pxFlowers', 1.2);
+    }
+
+    getHeartPositions() {
+        return [
+            [210, GROUND_Y - 28],
+            [320, 415],
+            [568, 345],
+            [960, 385],
+            [1150, 345],
+            [1344, 330],
+            [1640, 360],
+            [1860, 330]
+        ];
+    }
+
+    spawnPixelBurst(x, y, colors = [0xff477e, 0xffb3c6, 0xfff6ee], count = 7) {
+        for (let i = 0; i < count; i++) {
+            const angle = (Math.PI * 2 * i) / count + (Math.random() * 0.4 - 0.2);
+            const dist = 18 + Math.random() * 20;
+            const size = i % 2 === 0 ? 5 : 4;
+            const p = this.add.rectangle(x, y, size, size, colors[i % colors.length]).setDepth(120);
+            this.tweens.add({
+                targets: p,
+                x: x + Math.cos(angle) * dist,
+                y: y + Math.sin(angle) * dist - 8,
+                alpha: 0,
+                duration: 320 + Math.random() * 140,
+                ease: 'Cubic.easeOut',
+                onComplete: () => p.destroy()
+            });
+        }
+    }
+
+    createMobileButtons() {
+        const yPos = GAME_HEIGHT - 60;
+        this.touchButtons = [];
+
+        const makeBtn = (x, label, flagName) => {
+            const w = 68;
+            const h = 58;
+            const bg = this.add.rectangle(x, yPos, w, h, 0x181220, 0.55)
+                .setStrokeStyle(2, 0xfff6ee, 0.65)
+                .setScrollFactor(0).setDepth(160);
+
+            const txt = this.add.text(x, yPos, label, {
+                fontSize: '24px',
+                fontStyle: 'bold',
+                color: '#ffffff'
+            }).setOrigin(0.5).setScrollFactor(0).setDepth(161);
+
+            this.touchButtons.push({
+                flagName,
+                bg,
+                txt,
+                rect: new Phaser.Geom.Rectangle(x - w / 2 - 8, yPos - h / 2 - 8, w + 16, h + 16)
+            });
+        };
+
+        makeBtn(68, '◀', 'left');
+        makeBtn(156, '▶', 'right');
+        makeBtn(GAME_WIDTH - 76, '▲', 'jump');
+    }
+
+    setTouchButtonsVisible(visible) {
+        if (!this.touchButtons) return;
+        for (const btn of this.touchButtons) {
+            btn.bg.setVisible(visible);
+            btn.txt.setVisible(visible);
+        }
+        if (!visible) {
+            window.touchControls.left = false;
+            window.touchControls.right = false;
+            window.touchControls.jump = false;
+        }
+    }
+
+    pollTouchButtons() {
+        if (!this.touchVisible) return;
+        let left = false;
+        let right = false;
+        let jump = false;
+
+        const pointers = [
+            this.input.activePointer,
+            this.input.pointer1,
+            this.input.pointer2,
+            this.input.pointer3
+        ];
+
+        for (const p of pointers) {
+            if (!p || !p.isDown) continue;
+            for (const btn of this.touchButtons) {
+                if (Phaser.Geom.Rectangle.Contains(btn.rect, p.x, p.y)) {
+                    if (btn.flagName === 'left') left = true;
+                    if (btn.flagName === 'right') right = true;
+                    if (btn.flagName === 'jump') jump = true;
+                }
+            }
+        }
+
+        window.touchControls.left = left;
+        window.touchControls.right = right;
+        window.touchControls.jump = jump;
+
+        for (const btn of this.touchButtons) {
+            const active = window.touchControls[btn.flagName];
+            btn.bg.setFillStyle(active ? 0xc9643b : 0x181220, active ? 0.85 : 0.55);
+        }
+    }
+
+    activateCheckpoint() {
+        if (this.checkpointActivated) return;
+        this.checkpointActivated = true;
+        this.checkpoint.setTexture('pxCheckpointOn');
+        this.spawnX = this.checkpoint.x;
+        this.spawnY = this.checkpoint.y - 36;
+        bgMusic.playSfx('checkpoint');
+        this.spawnPixelBurst(this.checkpoint.x, this.checkpoint.y - 36, [0xffb703, 0xfff3b0, 0xffffff], 8);
+
+        const notice = this.add.text(this.checkpoint.x, this.checkpoint.y - 68, 'KAYIT NOKTASI!', {
+            fontSize: '15px',
+            fontStyle: 'bold',
+            color: '#fff3b0',
+            backgroundColor: 'rgba(24,18,32,0.8)',
+            padding: { x: 8, y: 4 }
+        }).setOrigin(0.5);
+
+        this.tweens.add({
+            targets: notice,
+            y: notice.y - 26,
+            alpha: 0,
+            duration: 1200,
+            onComplete: () => notice.destroy()
+        });
+    }
+
+    collectHeart(player, heart) {
+        const hx = heart.x;
+        const hy = heart.y;
+        heart.destroy();
+        collectedHeartsTotal += 1;
+        this.levelHearts += 1;
+        this.heartText.setText(`♥ ${this.levelHearts}/${this.heartsInLevel}`);
+        bgMusic.playSfx('heart');
+        this.spawnPixelBurst(hx, hy, [0xff477e, 0xff9ebb, 0xfff6ee], 7);
+    }
+
+    hitHazard() {
+        if (this.levelCompleted || this.isRespawning) return;
+        this.isRespawning = true;
+        this.playerBody.setVelocity(0, 0);
+        this.playerBody.body.allowGravity = false;
+        bgMusic.playSfx('hurt');
+        this.cameras.main.shake(180, 0.008);
+
+        this.tweens.add({
+            targets: this.playerSprite,
+            alpha: 0.25,
+            duration: 60,
+            yoyo: true,
+            repeat: 2
+        });
+
+        this.time.delayedCall(350, () => {
+            this.playerBody.setPosition(this.spawnX, this.spawnY);
+            this.playerBody.setVelocity(0, 0);
+            this.playerBody.body.allowGravity = true;
+            this.playerSprite.setAlpha(1);
+            this.isRespawning = false;
+        });
+    }
+
+    reachGoal() {
+        if (this.levelCompleted) return;
+        this.levelCompleted = true;
+        this.playerBody.setVelocity(0, 0);
+        this.playerBody.body.allowGravity = false;
+        playCharAnim(this.playerSprite, this.charKey, 'win');
+        bgMusic.playSfx('win');
+        this.spawnPixelBurst(this.goal.x, this.goal.y - 48, [0xff5e7e, 0xffd166, 0xffffff], 10);
+
+        possibleHeartsTotal += this.heartsInLevel;
+        saveProgress(this.levelNumber, this.levelHearts);
+
+        this.time.delayedCall(950, () => {
+            this.scene.start('TransitionScene', {
+                completedLevel: this.levelNumber,
+                levelHearts: this.levelHearts,
+                heartsInLevel: this.heartsInLevel
+            });
+        });
+    }
+
+    update(time, delta) {
+        if (this.isPaused) return;
+
+        this.elapsedMs += delta;
+        const elapsedSec = Math.floor(this.elapsedMs / 1000);
+        const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+        const secs = String(elapsedSec % 60).padStart(2, '0');
+        this.timerText.setText(`${mins}:${secs}`);
+
+        const tSec = this.elapsedMs / 1000;
+
+        this.pollTouchButtons();
+
+        // Paralaks güncelle
+        if (this.bgMountains) this.bgMountains.tilePositionX = this.cameras.main.scrollX * 0.2;
+        if (this.bgClouds) this.bgClouds.tilePositionX = this.cameras.main.scrollX * 0.35 + tSec * 12;
+
+        // Hareketli platformları body.reset() ile güvenle güncelle ve üstündeki oyuncuyu taşı
+        let ridingMovingPlatform = false;
+        this.movingPlatforms.forEach((m) => {
+            const prevX = m.sprite.x;
+            const prevY = m.sprite.y;
+            const nx = m.x + Math.sin(tSec * m.speed + m.phase) * m.rangeX;
+            const ny = m.y + Math.cos(tSec * m.speed + m.phase) * m.rangeY;
+            const dx = nx - prevX;
+            const dy = ny - prevY;
+
+            const pBody = this.playerBody.body;
+            const mBody = m.sprite.body;
+            const horizontallyOn = pBody.right > mBody.left + 2 && pBody.left < mBody.right - 2;
+            const standingOnTop = horizontallyOn && Math.abs(pBody.bottom - mBody.top) <= 8 && pBody.velocity.y >= -10;
+
+            m.sprite.body.reset(nx, ny);
+
+            if (!this.levelCompleted && !this.isRespawning && standingOnTop) {
+                ridingMovingPlatform = true;
+                this.playerBody.x += dx;
+                if (dy > 0) {
+                    this.playerBody.y += dy;
+                }
+            }
+        });
+
+        // Bölüm bitişi veya hasar sonrası yeniden doğma beklemesinde hareket kilitli
+        if (this.levelCompleted || this.isRespawning) {
+            this.playerSprite.setPosition(this.playerBody.x, this.playerBody.y + 21);
+            return;
+        }
+
+        if (this.playerBody.y > GAME_HEIGHT + 40) {
+            this.hitHazard();
+            return;
+        }
+
+        // Sol ve sağ dünya sınırları
+        if (this.playerBody.x < 24) {
+            this.playerBody.x = 24;
+            if (this.playerBody.body.velocity.x < 0) this.playerBody.setVelocityX(0);
+        } else if (this.playerBody.x > LEVEL_WIDTH - 24) {
+            this.playerBody.x = LEVEL_WIDTH - 24;
+            if (this.playerBody.body.velocity.x > 0) this.playerBody.setVelocityX(0);
+        }
+
+        const moveLeft = (this.cursors && this.cursors.left.isDown) || (this.wasd && this.wasd.left.isDown) || window.touchControls.left;
+        const moveRight = (this.cursors && this.cursors.right.isDown) || (this.wasd && this.wasd.right.isDown) || window.touchControls.right;
+        const jumpHeld = (this.cursors && this.cursors.up.isDown) || (this.wasd && this.wasd.up.isDown) || (this.spaceKey && this.spaceKey.isDown) || window.touchControls.jump;
+        const jumpJustPressed = jumpHeld && !this.prevJumpHeld;
+        this.prevJumpHeld = jumpHeld;
+
+        const speed = 265;
+        const jumpVel = -545;
+        const onGround = this.playerBody.body.touching.down || this.playerBody.body.blocked.down || ridingMovingPlatform;
+
+        // Coyote Time & Jump Buffering
+        if (onGround) {
+            this.coyoteTimer = 110;
+        } else {
+            this.coyoteTimer = Math.max(0, this.coyoteTimer - delta);
+        }
+
+        if (jumpJustPressed) {
+            this.jumpBufferTimer = 110;
+        } else {
+            this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - delta);
+        }
+
+        if (moveLeft && !moveRight) {
+            this.playerBody.setVelocityX(-speed);
+            this.playerSprite.setFlipX(true);
+        } else if (moveRight && !moveLeft) {
+            this.playerBody.setVelocityX(speed);
+            this.playerSprite.setFlipX(false);
+        } else {
+            this.playerBody.setVelocityX(0);
+        }
+
+        if (this.coyoteTimer > 0 && this.jumpBufferTimer > 0) {
+            this.playerBody.setVelocityY(jumpVel);
+            this.coyoteTimer = 0;
+            this.jumpBufferTimer = 0;
+            bgMusic.playSfx('jump');
+        }
+
+        // Tuş erken bırakılırsa kısa zıplama
+        if (!jumpHeld && this.playerBody.body.velocity.y < -220) {
+            this.playerBody.setVelocityY(this.playerBody.body.velocity.y * 0.85);
+        }
+
+        // 1 karelik gecikme olmadan doğrudan gövde konumuna hizala
+        this.playerSprite.setPosition(this.playerBody.x, this.playerBody.y + 21);
+
+        if (!onGround) {
+            playCharAnim(this.playerSprite, this.charKey, 'jump');
+        } else if (Math.abs(this.playerBody.body.velocity.x) > 15) {
+            playCharAnim(this.playerSprite, this.charKey, 'run');
+        } else {
+            playCharAnim(this.playerSprite, this.charKey, 'idle');
+        }
+    }
+}
+
+class Level1Scene extends BasePlatformScene {
+    constructor() { super('Level1Scene', 'esranur', 1, 'Esranur'); }
+}
+
+class Level2Scene extends BasePlatformScene {
+    constructor() { super('Level2Scene', 'msefa', 2, 'M. Sefa'); }
+    getPitRanges() { return [[480, 608], [1160, 1312], [1720, 1824]]; }
+    getCheckpointPosition() { return [1080, GROUND_Y]; }
+    getMovingPlatformDefs() {
+        return [
+            { x: 880, y: 430, rangeX: 85, rangeY: 0, speed: 1.7, phase: 0 },
+            { x: 1520, y: 390, rangeX: 0, rangeY: 55, speed: 1.8, phase: 1.2 }
+        ];
+    }
+    getSpikePositions() { return [[710, GROUND_Y - 8], [1420, GROUND_Y - 8]]; }
+    buildLevelContent() {
+        this.addDecor(180, GROUND_Y - 8, 'pxFlowers', 1.2);
+        this.addDecor(452, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(1132, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addPlat(290, 460, 2.2);
+        this.addPlat(1040, 380, 2.2);
+        this.addDecor(1940, GROUND_Y - 40, 'pxTree', 1.15);
+    }
+    getHeartPositions() {
+        return [
+            [190, GROUND_Y - 28],
+            [290, 420],
+            [544, 390],
+            [880, 385],
+            [1040, 340],
+            [1236, 380],
+            [1520, 295],
+            [1772, 390]
+        ];
+    }
+}
+
+class Level3Scene extends BasePlatformScene {
+    constructor() { super('Level3Scene', 'esranur', 3, 'Esranur'); }
+    getPitRanges() { return [[420, 544], [1040, 1184], [1640, 1792]]; }
+    getCheckpointPosition() { return [990, GROUND_Y]; }
+    getMovingPlatformDefs() {
+        return [
+            { x: 780, y: 410, rangeX: 95, rangeY: 0, speed: 1.9, phase: 0.4 },
+            { x: 1410, y: 370, rangeX: 85, rangeY: 35, speed: 1.7, phase: 2.0 }
+        ];
+    }
+    getSpikePositions() { return [[640, GROUND_Y - 8], [1260, GROUND_Y - 8], [1900, GROUND_Y - 8]]; }
+    buildLevelContent() {
+        this.addDecor(392, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(1612, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addPlat(260, 455, 2.0);
+        this.addPlat(940, 355, 2.0);
+        this.addPlat(1560, 420, 2.0);
+        this.addDecor(2020, GROUND_Y - 8, 'pxFlowers', 1.3);
+    }
+    getHeartPositions() {
+        return [
+            [175, GROUND_Y - 28],
+            [260, 415],
+            [482, 385],
+            [780, 365],
+            [940, 315],
+            [1410, 295],
+            [1560, 380],
+            [1716, 365]
+        ];
+    }
+}
+
+class Level4Scene extends BasePlatformScene {
+    constructor() { super('Level4Scene', 'msefa', 4, 'M. Sefa'); }
+    getPitRanges() { return [[380, 512], [960, 1120], [1560, 1728]]; }
+    getCheckpointPosition() { return [910, GROUND_Y]; }
+    getMovingPlatformDefs() {
+        return [
+            { x: 720, y: 400, rangeX: 100, rangeY: 0, speed: 2.0, phase: 0 },
+            { x: 1340, y: 350, rangeX: 0, rangeY: 65, speed: 2.1, phase: 1.0 },
+            { x: 1860, y: 410, rangeX: 75, rangeY: 0, speed: 1.9, phase: 2.2 }
+        ];
+    }
+    getSpikePositions() { return [[590, GROUND_Y - 8], [1200, GROUND_Y - 8], [1460, GROUND_Y - 8]]; }
+    buildLevelContent() {
+        this.addDecor(352, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(932, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(1532, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addPlat(240, 445, 1.9);
+        this.addPlat(860, 340, 1.9);
+        this.addPlat(1740, 350, 2.0);
+    }
+    getHeartPositions() {
+        return [
+            [165, GROUND_Y - 28],
+            [240, 405],
+            [446, 380],
+            [720, 355],
+            [860, 300],
+            [1340, 245],
+            [1740, 310],
+            [1860, 365]
+        ];
+    }
+}
+
+class Level5Scene extends BasePlatformScene {
+    constructor() { super('Level5Scene', 'esranur', 5, 'Esranur'); }
+    getPitRanges() { return [[350, 480], [880, 1056], [1440, 1632], [1840, 1968]]; }
+    getCheckpointPosition() { return [1220, GROUND_Y]; }
+    getMovingPlatformDefs() {
+        return [
+            { x: 680, y: 390, rangeX: 105, rangeY: 0, speed: 2.1, phase: 0.5 },
+            { x: 1240, y: 360, rangeX: 90, rangeY: 40, speed: 2.0, phase: 1.7 }
+        ];
+    }
+    getSpikePositions() { return [[550, GROUND_Y - 8], [1120, GROUND_Y - 8], [1720, GROUND_Y - 8]]; }
+    buildLevelContent() {
+        this.addDecor(322, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(852, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(1412, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(1812, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addPlat(230, 440, 1.9);
+        this.addPlat(800, 330, 1.9);
+        this.addPlat(1380, 420, 1.9);
+        this.addDecor(2050, GROUND_Y - 40, 'pxTree', 1.1);
+    }
+    getHeartPositions() {
+        return [
+            [160, GROUND_Y - 28],
+            [230, 400],
+            [415, 375],
+            [680, 345],
+            [800, 290],
+            [1240, 280],
+            [1536, 355],
+            [1904, 385]
+        ];
+    }
+}
+
+class Level6Scene extends BasePlatformScene {
+    constructor() { super('Level6Scene', 'msefa', 6, 'M. Sefa'); }
+    getPitRanges() { return [[340, 480], [860, 1040], [1380, 1568], [1760, 1920]]; }
+    getCheckpointPosition() { return [1170, GROUND_Y]; }
+    getMovingPlatformDefs() {
+        return [
+            { x: 660, y: 380, rangeX: 110, rangeY: 0, speed: 2.2, phase: 0 },
+            { x: 1200, y: 335, rangeX: 0, rangeY: 70, speed: 2.2, phase: 1.3 },
+            { x: 1660, y: 375, rangeX: 85, rangeY: 30, speed: 2.1, phase: 2.4 }
+        ];
+    }
+    getSpikePositions() { return [[540, GROUND_Y - 8], [1100, GROUND_Y - 8], [1310, GROUND_Y - 8], [1640, GROUND_Y - 8]]; }
+    buildLevelContent() {
+        this.addDecor(312, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(832, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(1352, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addDecor(1732, GROUND_Y - 10, 'pxWarnSign', 1.1);
+        this.addPlat(220, 435, 1.8);
+        this.addPlat(780, 320, 1.8);
+        this.addPlat(1340, 410, 1.8);
+        this.addDecor(2060, GROUND_Y - 8, 'pxFlowers', 1.25);
+    }
+    getHeartPositions() {
+        return [
+            [150, GROUND_Y - 28],
+            [220, 395],
+            [410, 370],
+            [660, 335],
+            [780, 280],
+            [1200, 225],
+            [1340, 370],
+            [1660, 305],
+            [1840, 365]
+        ];
+    }
+}
+
+// --- Bölüm Sonu Notu Sahnesi ---
+class TransitionScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'TransitionScene' });
+    }
+
+    init(data) {
+        this.completedLevel = data.completedLevel || 1;
+        this.levelHearts = data.levelHearts || 0;
+        this.heartsInLevel = data.heartsInLevel || 8;
+    }
+
+    create() {
+        this.cameras.main.setBackgroundColor('#120e1a');
+        const note = endOfLevelNotes[this.completedLevel - 1] || endOfLevelNotes[0];
+
+        createSoundToggleButton(this, GAME_WIDTH - 24, 18, 1, 0);
+
+        this.add.text(GAME_WIDTH / 2, 136, `${this.completedLevel}. BÖLÜM TAMAMLANDI`, {
+            fontSize: '20px',
+            fontStyle: 'bold',
+            color: '#ffd6b8'
+        }).setOrigin(0.5);
+
+        const totalDenom = Math.max(possibleHeartsTotal, this.heartsInLevel);
+        this.add.text(GAME_WIDTH / 2, 182, `Bu Bölüm: ♥ ${this.levelHearts}/${this.heartsInLevel}  •  Toplam: ♥ ${collectedHeartsTotal}/${totalDenom}`, {
+            fontSize: '17px',
+            color: '#ff9ebb'
+        }).setOrigin(0.5);
+
+        const noteText = this.add.text(GAME_WIDTH / 2, 285, `“${note}”`, {
+            fontSize: '25px',
+            color: '#fff6ee',
+            align: 'center',
+            lineSpacing: 11,
+            wordWrap: { width: 740, useAdvancedWrap: true }
+        }).setOrigin(0.5).setAlpha(0);
+
+        const promptText = this.add.text(GAME_WIDTH / 2, 475, 'Devam etmek için dokun veya tıkla', {
+            fontSize: '17px',
+            color: '#cbb8d4'
+        }).setOrigin(0.5).setAlpha(0);
+
+        this.tweens.add({
+            targets: [noteText, promptText],
+            alpha: 1,
+            duration: 800
+        });
+
+        this.canContinue = false;
+        this.time.delayedCall(650, () => { this.canContinue = true; });
+        this.input.on('pointerdown', () => {
+            if (!this.canContinue) return;
+            this.canContinue = false;
+            if (this.completedLevel < TOTAL_PLATFORM_LEVELS) {
+                currentLevel = this.completedLevel + 1;
+                this.scene.start(`Level${currentLevel}Scene`);
+            } else {
+                this.scene.start('FinalScene');
+            }
+        });
+    }
+}
+
+// --- 7. Bölüm / Final Sahnesi ---
+class FinalScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'FinalScene' });
+    }
+
+    create() {
+        this.phase = 'car_ride';
+        this.events.once('shutdown', () => {
+            this.time.removeAllEvents();
+            this.tweens.killAll();
+        });
+
+        this.cameras.main.setBackgroundColor('#f7b992');
+
+        this.add.tileSprite(0, 56, GAME_WIDTH, 48, 'pxCloud').setOrigin(0, 0).setAlpha(0.8);
+        this.add.image(775, GROUND_Y - 40, 'pxTree').setScale(1.45);
+
+        for (let x = 0; x < GAME_WIDTH; x += 32) {
+            this.add.image(x + 16, GROUND_Y + 16, 'pxGroundGrass');
+            this.add.image(x + 16, GROUND_Y + 48, 'pxGroundDirt');
+        }
+
+        createSoundToggleButton(this, GAME_WIDTH - 24, 18, 1, 0);
+
+        this.carContainer = this.add.container(120, GROUND_Y - 22);
+        const carImg = this.add.image(0, 0, 'pxConvertible').setScale(1.35);
+        const esRide = this.add.sprite(-18, -4, 'esranur').setOrigin(0.5, 1).setScale(1.1);
+        const msRide = this.add.sprite(16, -4, 'msefa').setOrigin(0.5, 1).setScale(1.1);
+        playCharAnim(esRide, 'esranur', 'idle');
+        playCharAnim(msRide, 'msefa', 'idle');
+        this.carContainer.add([esRide, msRide, carImg]);
+
+        this.tweens.add({
+            targets: this.carContainer,
+            x: 645,
+            duration: 4200,
+            ease: 'Sine.easeInOut',
+            onComplete: () => {
+                this.time.delayedCall(900, () => this.startPoemPhase());
+            }
+        });
+    }
+
+    startPoemPhase() {
+        this.phase = 'poem';
+        this.cameras.main.fadeOut(750, 12, 10, 16);
+
+        this.time.delayedCall(780, () => {
+            this.children.removeAll(true);
+            this.cameras.main.setBackgroundColor('#0c0a0f');
+            this.cameras.main.fadeIn(600, 12, 10, 16);
+            createSoundToggleButton(this, GAME_WIDTH - 24, 18, 1, 0);
+
+            this.add.text(GAME_WIDTH / 2, 42, 'Sana Geldim', {
+                fontSize: '26px',
+                fontStyle: 'bold',
+                color: '#ffd6b8'
+            }).setOrigin(0.5, 0);
+
+            const poemBox = this.add.text(GAME_WIDTH / 2, 86, '', {
+                fontSize: '22px',
+                color: '#fff4ea',
+                align: 'center',
+                lineSpacing: 10,
+                wordWrap: { width: 820, useAdvancedWrap: true }
+            }).setOrigin(0.5, 0);
+
+            let lineIdx = 0;
+            this.time.addEvent({
+                delay: 1450,
+                repeat: finalPoem.length - 1,
+                callback: () => {
+                    poemBox.text += finalPoem[lineIdx] + '\n';
+                    lineIdx += 1;
+                    if (lineIdx === finalPoem.length) {
+                        this.time.delayedCall(600, () => {
+                            this.phase = 'poem_wait';
+                            const promptText = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 54, 'Devam etmek için dokun veya tıkla', {
+                                fontSize: '17px',
+                                color: '#cbb8d4'
+                            }).setOrigin(0.5).setAlpha(0);
+
+                            this.tweens.add({
+                                targets: promptText,
+                                alpha: 1,
+                                duration: 700
+                            });
+
+                            const advanceFromPoem = (pointer) => {
+                                if (this.phase !== 'poem_wait') return;
+                                // Sağ üstteki ses butonuna dokunulduysa ilerleme
+                                if (pointer && pointer.x > GAME_WIDTH - 80 && pointer.y < 64) return;
+                                this.phase = 'poem_leaving';
+                                this.input.off('pointerdown', advanceFromPoem);
+                                this.startTwoSecondBlackout();
+                            };
+
+                            this.input.on('pointerdown', advanceFromPoem);
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    startTwoSecondBlackout() {
+        this.phase = 'blackout_2s';
+        this.cameras.main.fadeOut(500, 0, 0, 0);
+        this.time.delayedCall(2000, () => this.startBeachScene());
+    }
+
+    startBeachScene() {
+        this.phase = 'beach';
+        this.children.removeAll(true);
+        this.cameras.main.setBackgroundColor('#9bc4e2');
+        this.cameras.main.fadeIn(800, 0, 0, 0);
+
+        const g = this.add.graphics();
+        g.fillStyle(0x4b89b8, 1).fillRect(0, 310, GAME_WIDTH, 110);
+        g.fillStyle(0x76b5c5, 1).fillRect(0, 385, GAME_WIDTH, 35);
+        g.fillStyle(0xf5deb3, 1).fillRect(0, 420, GAME_WIDTH, 180);
+        g.fillStyle(0xe3be88, 1).fillRect(0, 520, GAME_WIDTH, 80);
+
+        this.add.tileSprite(0, 54, GAME_WIDTH, 48, 'pxCloud').setOrigin(0, 0).setAlpha(0.75);
+        createSoundToggleButton(this, GAME_WIDTH - 24, 18, 1, 0);
+
+        const beachEs = this.add.sprite(GAME_WIDTH / 2 - 36, 505, 'esranur').setOrigin(0.5, 1).setScale(1.65);
+        const beachMs = this.add.sprite(GAME_WIDTH / 2 + 36, 505, 'msefa').setOrigin(0.5, 1).setScale(1.65);
+        playCharAnim(beachEs, 'esranur', 'idle');
+        playCharAnim(beachMs, 'msefa', 'idle');
+
+        this.time.delayedCall(4500, () => this.showFinalPortraitScreen());
+    }
+
+    showFinalPortraitScreen() {
+        this.phase = 'final_portrait';
+        this.children.removeAll(true);
+        this.cameras.main.setBackgroundColor('#120e16');
+        this.cameras.main.fadeIn(700, 0, 0, 0);
+
+        const hasExt = this.textures.exists('finalPortrait') && this.textures.get('finalPortrait').key !== '__MISSING';
+        const texKey = hasExt ? 'finalPortrait' : 'pxFinalFallback';
+        const portrait = this.add.image(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 12, texKey);
+        const scale = Math.min(860 / Math.max(1, portrait.width), 480 / Math.max(1, portrait.height));
+        portrait.setScale(scale);
+
+        this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 44, 'Yıllar boyunca kalacak bir anı olması dileğiyle, sevgilerimle...', {
+            fontSize: '18px',
+            fontStyle: 'bold',
+            color: '#fff6ee',
+            backgroundColor: 'rgba(18,14,22,0.75)',
+            padding: { x: 16, y: 7 }
+        }).setOrigin(0.5);
+
+        createSoundToggleButton(this, GAME_WIDTH - 96, 22, 1, 0);
+
+        const closeBtnBg = this.add.circle(GAME_WIDTH - 46, 42, 22, 0x241d2a, 0.92).setInteractive({ useHandCursor: true });
+        closeBtnBg.setStrokeStyle(2, 0xffffff, 0.65);
+        this.add.text(GAME_WIDTH - 46, 42, '✕', {
+            fontSize: '20px',
+            fontStyle: 'bold',
+            color: '#ffffff'
+        }).setOrigin(0.5);
+
+        closeBtnBg.on('pointerdown', () => {
+            currentLevel = 1;
+            this.scene.start('MainMenuScene');
+        });
+    }
+}
+
+const gameConfig = {
+    type: Phaser.AUTO,
+    width: GAME_WIDTH,
+    height: GAME_HEIGHT,
+    pixelArt: true,
+    roundPixels: true,
+    input: { activePointers: 3 },
+    scale: {
+        mode: Phaser.Scale.FIT,
+        autoCenter: Phaser.Scale.CENTER_BOTH
+    },
+    physics: {
+        default: 'arcade',
+        arcade: {
+            gravity: { y: 840 },
+            debug: false
+        }
+    },
+    scene: [
+        BootScene,
+        MainMenuScene,
+        ArchiveScene,
+        Level1Scene,
+        Level2Scene,
+        Level3Scene,
+        Level4Scene,
+        Level5Scene,
+        Level6Scene,
+        TransitionScene,
+        FinalScene
+    ]
+};
+
+let game = null;
+
+function startGameAfterIntro() {
+    if (window.introFinished) return;
+    window.introFinished = true;
+    const overlay = document.getElementById('intro-overlay');
+    const video = document.getElementById('intro-video');
+    if (video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+    }
+    if (overlay) {
+        overlay.remove();
+    }
+    bgMusic.startImmediate();
+    resolveFinalPortrait().then(() => { game = new Phaser.Game(gameConfig); });
+}
+
+// final_portrait dosyası .png, .jpg, .jpeg veya .webp olabilir: hangisi varsa onu kullan
+function resolveFinalPortrait() {
+    const base = 'assets/final_portrait';
+    const exts = ['png', 'jpg', 'jpeg', 'webp', 'PNG', 'JPG', 'JPEG'];
+    return new Promise(resolve => {
+        let i = 0;
+        const next = () => {
+            if (i >= exts.length) { resolve(); return; }
+            const url = base + '.' + exts[i++];
+            const img = new Image();
+            img.onload = () => { ASSETS.finalPortrait = url; resolve(); };
+            img.onerror = next;
+            img.src = url;
+        };
+        next();
+    });
+}
+
+(function initIntroVideo() {
+    const overlay = document.getElementById('intro-overlay');
+    const video = document.getElementById('intro-video');
+    if (!video || !overlay) {
+        startGameAfterIntro();
+        return;
+    }
+
+    video.removeAttribute('autoplay');
+    video.muted = false;
+    video.volume = 1.0;
+
+    video.addEventListener('ended', startGameAfterIntro, { once: true });
+    video.addEventListener('error', startGameAfterIntro, { once: true });
+
+    // Dokunma ipucu (otomatik oynatma engellenirse görünür)
+    const hint = document.createElement('div');
+    hint.textContent = '▶  Başlatmak için dokun';
+    hint.style.cssText = 'position:absolute;left:0;right:0;bottom:12%;text-align:center;color:#fff;font:600 20px sans-serif;text-shadow:0 2px 8px #000;pointer-events:none;display:none;';
+    overlay.appendChild(hint);
+
+    const playWithFallback = () => {
+        // 1) sesli dene, 2) olmazsa sessiz dene, 3) olmazsa oyuna geç
+        return video.play().catch(() => {
+            video.muted = true;
+            return video.play();
+        });
+    };
+
+    const waitForTap = () => {
+        hint.style.display = 'block';
+        const onTap = () => {
+            overlay.removeEventListener('pointerdown', onTap);
+            overlay.removeEventListener('touchend', onTap);
+            overlay.removeEventListener('click', onTap);
+            hint.style.display = 'none';
+            playWithFallback().catch(startGameAfterIntro);
+        };
+        overlay.addEventListener('pointerdown', onTap);
+        overlay.addEventListener('touchend', onTap);
+        overlay.addEventListener('click', onTap);
+    };
+
+    const p = video.play();
+    if (p && typeof p.catch === 'function') {
+        p.catch(waitForTap);
+    }
+})();
+</script>
+<script>
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+</script>
+</body>
+</html>
